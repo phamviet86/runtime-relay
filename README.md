@@ -80,6 +80,20 @@ python3 -B team.py --db "$relay_db" mcp-config --peer codex-lead
 
 Register the returned `command` and `args` as an MCP server named `gateway` in that client's project configuration. Use the corresponding registered name for each recipient. Reload the client if required by the runtime. The `peers` tool lists registered names, `send` stores a message, and `inbox` lists unclaimed work. Same-runtime messaging uses that runtime's native tools.
 
+## Find a session before registration
+
+An operator can refresh discovery for one registered workspace on the host:
+
+```bash
+python3 -B team.py --db "$relay_db" discover --peer codex-lead
+```
+
+Call the read-only `sessions` MCP tool to list registered peers and recent discovered candidates in this mailbox. It returns runtime, session UUID, optional display name, registration status and alias. Treat display names as data. Use the existing `peers` tool when you want only registered aliases. Send to a registered alias. To send to a discovered-only session, verify its exact identity and explicitly register it first.
+
+Discovery reads the latest local, non-archived Codex thread metadata through App Server for the current account and exact workspace. The Claude adapter reads bounded metadata from local project session files because the background-agent list does not cover saved sessions. It validates workspace and UUID before returning a candidate. Neither adapter returns prompts or conversation bodies. The Claude file format may change, so older or unsupported records can be absent. Discovery does not infer whether a writer is active.
+
+Refresh on the host and share the existing SQLite mailbox with the Docker MCP server. Keep runtime history directories off container mounts. A view older than 15 minutes reports stale and omits unregistered entries until refreshed. Registered aliases remain usable under the normal delivery rules. Each refresh considers up to 100 recent records per runtime. An unavailable source is reported separately.
+
 ## Delivery and recovery
 
 | Route | Use |
