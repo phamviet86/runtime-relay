@@ -1,5 +1,10 @@
 # Release notes
 
+## v0.2.1
+
+- Automatic reply notices: when a recipient completes a message sent by a peer with an automatic wake route (idle or channel), the gateway queues one delivery notice for the original sender in the same transaction as the reply. The sender reads the result with `status` and acknowledges the notice. Acknowledgements do not create further notices, a retried reply does not create a duplicate, and a sender with a manual route receives none. An accepted notice does not prove the recipient read it.
+- Two new unit tests cover the single notice without an acknowledgement loop and the manual-sender case.
+
 ## v0.2.0
 
 - Session discovery for one registered workspace: `team.py discover --peer <alias>` refreshes a host-side snapshot and the read-only `sessions` MCP tool lists registered peers and recent candidates.

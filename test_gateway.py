@@ -49,6 +49,31 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(Mailbox(self.db, "codex").call(
             "status", {"message_id": self.mid})["result"], "ok")
 
+    def test_reply_notifies_sender_once_without_acknowledgement_loop(self):
+        self.codex.configure_route("idle")
+        self.claude.configure_route("channel")
+        self.codex.call("send", self.fields)
+        first = self.claude.call("claim", {"message_id": self.mid})
+        reply = {"message_id": self.mid, "claim_token": first["claim_token"], "result": "ok"}
+        self.claude.call("reply", reply)
+        self.claude.call("reply", reply)
+        notices = self.codex.call("inbox", {})["messages"]
+        self.assertEqual(len(notices), 1)
+        self.assertIn(self.mid, notices[0]["body"])
+        self.assertEqual(self.codex.call("status", {"message_id": self.mid})["result"], "ok")
+        notice_id = notices[0]["message_id"]
+        notice = self.codex.call("claim", {"message_id": notice_id})
+        self.codex.call("reply", {"message_id": notice_id, "claim_token": notice["claim_token"],
+                                  "result": "seen"})
+        self.assertEqual(self.claude.call("inbox", {})["messages"], [])
+
+    def test_manual_sender_does_not_get_a_reply_notice(self):
+        self.codex.call("send", self.fields)
+        claim = self.claude.call("claim", {"message_id": self.mid})
+        self.claude.call("reply", {"message_id": self.mid, "claim_token": claim["claim_token"],
+                                   "result": "ok"})
+        self.assertEqual(self.codex.call("inbox", {})["messages"], [])
+
     def test_concurrent_claim(self):
         self.codex.call("send", self.fields)
 
