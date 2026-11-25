@@ -443,7 +443,7 @@ def handle(mailbox, request):
         version = params.get("protocolVersion")
         return {"protocolVersion": version if version in versions else "2025-11-25",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "runtime-messaging-gateway", "version": "0.1.0"}}
+                "serverInfo": {"name": "runtime-messaging-gateway", "version": "0.2.0"}}
     if method == "ping":
         return {}
     if method == "tools/list":

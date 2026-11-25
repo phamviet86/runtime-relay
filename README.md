@@ -2,7 +2,7 @@
 
 Runtime Relay is a local MCP relay for named Codex and Claude Code sessions on the same Linux host. It uses a durable SQLite mailbox, native session delivery, and explicit message receipts. Each project chooses its own delegation and model fallback policy.
 
-This document covers the v0.1.0 private preview. The VPS smoke test used Codex CLI 0.171.0, Claude Code 2.1.331, and Python 3.14.
+This document covers the v0.2.0 private preview. The VPS smoke test used Codex CLI 0.171.0, Claude Code 2.1.331, and Python 3.14.
 
 ## Requirements
 
@@ -16,8 +16,8 @@ This document covers the v0.1.0 private preview. The VPS smoke test used Codex C
 From the release source directory:
 
 ```bash
-docker build -t runtime-relay:0.1.0 .
-export RUNTIME_RELAY_IMAGE=runtime-relay:0.1.0
+docker build -t runtime-relay:0.2.0 .
+export RUNTIME_RELAY_IMAGE=runtime-relay:0.2.0
 relay_state="$HOME/.local/state/runtime-relay/example"
 install -d -m 700 "$relay_state"
 relay_db="$relay_state/mailbox.sqlite"
@@ -28,7 +28,7 @@ On an ARM64 Linux host, you can load the prebuilt release image instead of build
 
 ```bash
 sha256sum -c SHA256SUMS
-docker load -i runtime-relay-0.1.0-linux-arm64.docker.tar.gz
+docker load -i runtime-relay-0.2.0-linux-arm64.docker.tar.gz
 ```
 
 Download both archives and `SHA256SUMS` into the same directory for the checksum command. The source build also works on other architectures supported by the Python base image and the native CLIs.
@@ -109,7 +109,7 @@ Refresh on the host and share the existing SQLite mailbox with the Docker MCP se
 
 ```bash
 python3 -B -m unittest discover -s . -v
-RUNTIME_RELAY_IMAGE=runtime-relay:0.1.0 python3 -B smoke_native.py
+RUNTIME_RELAY_IMAGE=runtime-relay:0.2.0 python3 -B smoke_native.py
 ```
 
 The second command uses real CLI sign-ins and creates disposable sessions. It checks native delivery in both directions and a review round. If Docker requires your existing approved sudo access, export `RUNTIME_RELAY_DOCKER_SUDO=1` for that test. Additional opt-in probes are `smoke_queue.py`, `smoke_streams.py`, `smoke_channel.py`, and `smoke_team.py`. Use their help or module headers before running them. Queue and interactive Channel support require their own endpoint configuration.
