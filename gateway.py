@@ -41,6 +41,8 @@ class Mailbox:
             if "engine" not in {row["name"] for row in connection.execute("PRAGMA table_info(peers)")}:
                 connection.execute("ALTER TABLE peers ADD COLUMN engine TEXT")
                 connection.execute("UPDATE peers SET engine = runtime")
+            if "provisional" not in {row["name"] for row in connection.execute("PRAGMA table_info(peers)")}:
+                connection.execute("ALTER TABLE peers ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0")
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS discovered_sessions (
                     runtime TEXT NOT NULL, session_id TEXT NOT NULL, display_name TEXT,
@@ -111,13 +113,13 @@ class Mailbox:
             LEFT JOIN discovery_status s ON s.runtime = p.engine AND s.available = 1
                  AND s.refreshed_at >= datetime('now', '-15 minutes')
             LEFT JOIN discovered_sessions d ON d.runtime = s.runtime AND d.session_id = p.session_id
-            WHERE p.runtime <> ?
+            WHERE p.runtime <> ? AND p.provisional = 0
             UNION ALL
             SELECT d.runtime, d.session_id, d.display_name, NULL
             FROM discovered_sessions d
             JOIN discovery_status s ON s.runtime = d.runtime
             WHERE s.available = 1 AND s.refreshed_at >= datetime('now', '-15 minutes')
-            AND NOT EXISTS (SELECT 1 FROM peers p WHERE p.engine = d.runtime AND p.session_id = d.session_id)
+            AND NOT EXISTS (SELECT 1 FROM peers p WHERE p.engine = d.runtime AND p.session_id = d.session_id AND p.provisional = 0)
             ORDER BY runtime, alias, session_id
         """, (self.peer,))
         sessions = [{**dict(row), "registered": row["alias"] is not None} for row in rows]
@@ -148,7 +150,7 @@ class Mailbox:
                     raise ValueError("Mailbox is already bound to another workspace or session")
             if any(peer["session_id"] == session_id and peer["runtime"] != self.peer for peer in peers):
                 raise ValueError("Session already has a registered peer name")
-            connection.execute("INSERT OR IGNORE INTO peers VALUES (?, ?, ?, ?)",
+            connection.execute("INSERT OR IGNORE INTO peers (runtime, workspace, session_id, engine) VALUES (?, ?, ?, ?)",
                                (self.peer, workspace, session_id, engine))
 
     def verify_peer(self, workspace, session_id):
@@ -269,6 +271,39 @@ class Mailbox:
                            (relative, self.peer))
         return {"path": relative, "state": "reserved"}
 
+    def resolve_destination(self, connection, destination, existing_destination=None):
+        sender = connection.execute("SELECT engine, workspace FROM peers WHERE runtime = ? AND provisional = 0",
+                                    (self.peer,)).fetchone()
+        if sender is None:
+            raise ValueError("Unknown sender")
+        peer = connection.execute("SELECT * FROM peers WHERE runtime = ? OR session_id = ?",
+                                  (destination, destination)).fetchone()
+        if (peer and peer["workspace"] == sender["workspace"] and peer["engine"] != sender["engine"]
+                and (not peer["provisional"] or peer["runtime"] == existing_destination)):
+            return peer["runtime"]
+
+        sources = connection.execute("""
+            SELECT d.runtime FROM discovered_sessions d
+            JOIN discovery_status s ON s.runtime = d.runtime
+            WHERE d.session_id = ? AND s.available = 1
+              AND s.refreshed_at >= datetime('now', '-15 minutes')
+        """, (destination,)).fetchall()
+        invalid = "Use an opposite-runtime alias or a recent workspace session UUID"
+        if len(sources) != 1 or sources[0]["runtime"] == sender["engine"]:
+            raise ValueError(invalid)
+        if peer:
+            if (peer["session_id"], peer["workspace"], peer["engine"]) != (
+                destination, sender["workspace"], sources[0]["runtime"]
+            ):
+                raise ValueError(invalid)
+            return peer["runtime"]
+        alias = "session-" + destination
+        connection.execute("""
+            INSERT INTO peers (runtime, workspace, session_id, engine, provisional)
+            VALUES (?, ?, ?, ?, 1)
+        """, (alias, sender["workspace"], destination, sources[0]["runtime"]))
+        return alias
+
     def apply(self, connection, name, args):
         if name in {"reserve_path", "release_path"}:
             return self.coordinate_path(connection, name, args["path"])
@@ -276,7 +311,7 @@ class Mailbox:
             return self.list_sessions(connection)
         if name == "peers":
             rows = connection.execute("SELECT runtime AS name, engine AS runtime FROM peers "
-                                      "WHERE runtime <> ? ORDER BY runtime", (self.peer,))
+                                      "WHERE runtime <> ? AND provisional = 0 ORDER BY runtime", (self.peer,))
             return {"peers": [dict(row) for row in rows]}
         if name == "inbox":
             rows = connection.execute(
@@ -297,10 +332,8 @@ class Mailbox:
                                      (self.peer, message_id)).fetchone()
 
         if name == "send":
-            target = args["destination"]
-            endpoints = dict(connection.execute("SELECT runtime, engine FROM peers").fetchall())
-            if self.peer not in endpoints or target not in endpoints or endpoints[self.peer] == endpoints[target]:
-                raise ValueError("Destination must be a registered endpoint of the opposite runtime")
+            target = self.resolve_destination(connection, args["destination"],
+                                              row["destination"] if row else None)
             if row is None:
                 collision = connection.execute(
                     "SELECT 1 FROM messages WHERE destination = ? AND message_id = ?",
@@ -313,7 +346,7 @@ class Mailbox:
                     (self.peer, message_id, target, args["body"]),
                 )
                 self.event(connection, self.peer, message_id, "stored", target)
-                return {"message_id": message_id, "state": "pending", "created": True}
+                return {"message_id": message_id, "state": "pending", "created": True, "destination": target}
             if (row["destination"], row["body"]) != (target, args["body"]):
                 raise ValueError("Message ID already has a different destination or body")
 
@@ -360,6 +393,11 @@ class Mailbox:
             )
             if row["result"] is None:
                 self.event(connection, sender, message_id, "completed", self.peer)
+                promoted = connection.execute(
+                    "UPDATE peers SET provisional = 0 WHERE runtime = ? AND provisional = 1", (self.peer,)
+                ).rowcount
+                if promoted:
+                    self.event(connection, sender, message_id, "peer_registered", self.peer)
             return {"message_id": message_id, "state": "completed"}
 
         return self.message_status(connection, row)

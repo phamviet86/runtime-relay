@@ -67,7 +67,8 @@ def codex_sessions(workspace):
                 send({"method": "initialized"})
                 send({"id": 2, "method": "thread/list", "params": {
                     "cwd": str(workspace), "archived": False,
-                    "currentAccountOnly": True, "limit": LIMIT}})
+                    "currentAccountOnly": True, "limit": LIMIT,
+                    "sourceKinds": ["cli", "vscode", "exec", "appServer"]}})
                 result = receive(2)
             finally:
                 if proc.poll() is None:

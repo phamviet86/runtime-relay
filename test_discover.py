@@ -10,7 +10,7 @@ from gateway import Mailbox, handle
 
 
 class SessionDiscoveryTest(unittest.TestCase):
-    def test_discovery_does_not_register_or_deliver(self):
+    def test_delivery_by_uuid_promotes_only_after_reply(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sender = Mailbox(root / "relay.sqlite", "codex")
@@ -23,8 +23,25 @@ class SessionDiscoveryTest(unittest.TestCase):
             self.assertEqual({r["session_id"]: r["alias"] for r in result["sessions"]},
                              {registered: "claude", found: None})
             self.assertEqual(sender.call("peers", {}), {"peers": [{"name": "claude", "runtime": "claude"}]})
-            with self.assertRaisesRegex(ValueError, "registered endpoint"):
-                sender.call("send", {"message_id": str(uuid4()), "destination": found, "body": "Probe"})
+            with self.assertRaisesRegex(ValueError, "recent workspace session"):
+                sender.call("send", {"message_id": str(uuid4()), "destination": str(uuid4()), "body": "Probe"})
+            mid = str(uuid4())
+            fields = {"message_id": mid, "destination": found, "body": "Probe"}
+            sent = sender.call("send", fields)
+            provisional = Mailbox(root / "relay.sqlite", sent["destination"])
+            self.assertNotIn(sent["destination"], {p["name"] for p in sender.call("peers", {})["peers"]})
+            self.assertEqual(sender.call("send", fields)["state"], "pending")
+            with self.assertRaisesRegex(ValueError, "different destination or body"):
+                sender.call("send", {**fields, "body": "Changed"})
+            with self.assertRaises(ValueError):
+                target.call("claim", {"message_id": mid})
+            claim = provisional.call("claim", {"message_id": mid})
+            self.assertNotIn(sent["destination"], {p["name"] for p in sender.call("peers", {})["peers"]})
+            with self.assertRaisesRegex(ValueError, "Invalid claim"):
+                provisional.call("reply", {"message_id": mid, "claim_token": "wrong", "result": "ACK"})
+            provisional.call("reply", {"message_id": mid, "claim_token": claim["claim_token"], "result": "ACK"})
+            self.assertIn(sent["destination"], {p["name"] for p in sender.call("peers", {})["peers"]})
+            self.assertEqual(sender.call("send", fields)["state"], "completed")
             with self.assertRaisesRegex(ValueError, "Unknown peer"):
                 Mailbox(root / "relay.sqlite", "other").call("sessions", {})
             response = handle(sender, {"method": "tools/list"})
@@ -33,7 +50,27 @@ class SessionDiscoveryTest(unittest.TestCase):
                 db.execute("UPDATE discovery_status SET refreshed_at = '2000-01-01 00:00:00'")
             result = sender.call("sessions", {})
             self.assertTrue(result["snapshots"][0]["stale"])
-            self.assertEqual([r["session_id"] for r in result["sessions"]], [registered])
+            self.assertCountEqual([r["session_id"] for r in result["sessions"]], [registered, found])
+
+    def test_withdrawal_and_staleness_do_not_register(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sender = Mailbox(root / "relay.sqlite", "codex")
+            sender.register(root, str(uuid4()))
+            sid, mid = str(uuid4()), str(uuid4())
+            sender.snapshot_sessions("claude", [(sid, None)])
+            fields = {"message_id": mid, "destination": sid, "body": "Probe"}
+            initial = sender.call("send", fields)
+            recipient = Mailbox(root / "relay.sqlite", initial["destination"])
+            sender.call("withdraw", {"message_id": mid})
+            with self.assertRaisesRegex(ValueError, "withdrawn"):
+                recipient.call("claim", {"message_id": mid})
+            with sender.transaction() as db:
+                db.execute("UPDATE discovery_status SET refreshed_at = '2000-01-01 00:00:00'")
+            self.assertEqual(sender.call("send", fields)["state"], "withdrawn")
+            with self.assertRaisesRegex(ValueError, "recent workspace session"):
+                sender.call("send", {**fields, "message_id": str(uuid4())})
+            self.assertEqual(sender.call("peers", {})["peers"], [])
 
     def test_claude_metadata_stays_in_exact_workspace(self):
         with tempfile.TemporaryDirectory() as tmp:

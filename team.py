@@ -55,7 +55,7 @@ def doctor(database):
     mailbox = Mailbox(database, "")
     with mailbox.transaction() as connection:
         peers = [dict(row) for row in connection.execute(
-            "SELECT runtime AS name, engine, session_id, workspace FROM peers ORDER BY runtime"
+            "SELECT runtime AS name, engine, session_id, workspace, provisional FROM peers ORDER BY runtime"
         )]
     for peer in peers:
         peer["cli_path"] = shutil.which(get_runtime(peer["engine"]).executable)
