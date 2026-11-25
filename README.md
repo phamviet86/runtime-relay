@@ -2,7 +2,7 @@
 
 Runtime Relay is a local MCP relay for named Codex and Claude Code sessions on the same Linux host. It uses a durable SQLite mailbox, native session delivery, and explicit message receipts. Each project chooses its own delegation and model fallback policy.
 
-This document covers the v0.2.0 private preview. The VPS smoke test used Codex CLI 0.171.0, Claude Code 2.1.331, and Python 3.14.
+This document covers the v0.2.1 private preview. The VPS smoke test used Codex CLI 0.171.0, Claude Code 2.1.331, and Python 3.14.
 
 ## Requirements
 
@@ -16,8 +16,8 @@ This document covers the v0.2.0 private preview. The VPS smoke test used Codex C
 From the release source directory:
 
 ```bash
-docker build -t runtime-relay:0.2.0 .
-export RUNTIME_RELAY_IMAGE=runtime-relay:0.2.0
+docker build -t runtime-relay:0.2.1 .
+export RUNTIME_RELAY_IMAGE=runtime-relay:0.2.1
 relay_state="$HOME/.local/state/runtime-relay/example"
 install -d -m 700 "$relay_state"
 relay_db="$relay_state/mailbox.sqlite"
@@ -28,7 +28,7 @@ On an ARM64 Linux host, you can load the prebuilt release image instead of build
 
 ```bash
 sha256sum -c SHA256SUMS
-docker load -i runtime-relay-0.2.0-linux-arm64.docker.tar.gz
+docker load -i runtime-relay-0.2.1-linux-arm64.docker.tar.gz
 ```
 
 Download both archives and `SHA256SUMS` into the same directory for the checksum command. The source build also works on other architectures supported by the Python base image and the native CLIs.
@@ -105,11 +105,19 @@ Refresh on the host and share the existing SQLite mailbox with the Docker MCP se
 
 `delivery.receipt` separates confirmed work from an accepted queue receipt and uncertain delivery. When `delivery.withdrawable` is true, the original sender can call `withdraw` before reassigning with a new message UUID. A failed CLI launch or unavailable App Server socket can be reported as `unavailable`. After an uncertain attempt, reconcile the mailbox and runtime before using operator recovery. The relay records known quota or rate-limit signals without assuming the recipient never started.
 
+### Automatic replies and multiple workspaces
+
+Run one watcher for each workspace database and register a supported wake route for each endpoint that needs proactive delivery. Use a private Codex App Server with the queue route for Codex and a configured development Channel for an interactive Claude Code session. These routes queue a message ID for the target. They preserve active work and do not interrupt an active turn.
+
+The first successful reply atomically creates one delivery notice for the original sender when its route is automatic. The sender reads the original result with `status` and acknowledges the notice. Acknowledgements do not create more notices. With a manual sender route, the original reply remains available through `status`. An accepted notification does not prove the recipient read it. Verify the notice claim and acknowledgement before reporting delivery.
+
+For long-lived installations supervise one `team.py watch` per database. The watcher is bounded by time and attempt count, so configure the supervisor to restart it when it exits. Keep each database private and avoid starting duplicate watchers for the same database.
+
 ## Verification
 
 ```bash
 python3 -B -m unittest discover -s . -v
-RUNTIME_RELAY_IMAGE=runtime-relay:0.2.0 python3 -B smoke_native.py
+RUNTIME_RELAY_IMAGE=runtime-relay:0.2.1 python3 -B smoke_native.py
 ```
 
 The second command uses real CLI sign-ins and creates disposable sessions. It checks native delivery in both directions and a review round. If Docker requires your existing approved sudo access, export `RUNTIME_RELAY_DOCKER_SUDO=1` for that test. Additional opt-in probes are `smoke_queue.py`, `smoke_streams.py`, `smoke_channel.py`, and `smoke_team.py`. Use their help or module headers before running them. Queue and interactive Channel support require their own endpoint configuration.
