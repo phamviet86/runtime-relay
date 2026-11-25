@@ -20,6 +20,7 @@ class SessionDiscoveryTest(unittest.TestCase):
             target.register(root, registered)
             sender.snapshot_sessions("claude", [(registered, "Registered"), (found, "Found")])
             result = sender.call("sessions", {})
+            self.assertTrue(result["send_by_uuid"])
             self.assertEqual({r["session_id"]: r["alias"] for r in result["sessions"]},
                              {registered: "claude", found: None})
             self.assertEqual(sender.call("peers", {}), {"peers": [{"name": "claude", "runtime": "claude"}]})

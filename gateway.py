@@ -131,7 +131,7 @@ class Mailbox:
         for snapshot in snapshots:
             for field in ("available", "truncated", "stale"):
                 snapshot[field] = bool(snapshot[field])
-        return {"sessions": sessions, "snapshots": snapshots}
+        return {"sessions": sessions, "snapshots": snapshots, "send_by_uuid": True}
 
     def register(self, workspace, session_id, engine=None):
         engine = engine or self.peer
