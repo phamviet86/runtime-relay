@@ -9,6 +9,7 @@ from time import monotonic, sleep
 from pathlib import Path
 
 from dispatch import claude_config, dispatch, mcp_launch, session_lock, session_visible
+from discover import refresh
 from gateway import Mailbox
 from runtimes import get_runtime
 
@@ -54,7 +55,7 @@ def doctor(database):
     mailbox = Mailbox(database, "")
     with mailbox.transaction() as connection:
         peers = [dict(row) for row in connection.execute(
-            "SELECT runtime AS name, engine, session_id, workspace FROM peers ORDER BY runtime"
+            "SELECT runtime AS name, engine, session_id, workspace, provisional FROM peers ORDER BY runtime"
         )]
     for peer in peers:
         peer["cli_path"] = shutil.which(get_runtime(peer["engine"]).executable)
@@ -147,7 +148,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True, type=Path)
-    parser.add_argument("operation", choices=("status", "doctor", "pump", "send", "watch", "route", "channel-config", "mcp-config"))
+    parser.add_argument("operation", choices=("status", "doctor", "discover", "pump", "send", "watch", "route", "channel-config", "mcp-config"))
     parser.add_argument("--idle-verified", action="store_true",
                         help="Confirm no external writer owns any target selected for a headless turn")
     parser.add_argument("--peer")
@@ -186,6 +187,10 @@ def main():
         else:
             endpoint = peer.endpoint()
             result = mcp_launch(args.db, endpoint["workspace"], endpoint["session_id"], args.peer)
+    elif args.operation == "discover":
+        if not args.peer:
+            parser.error("--peer is required")
+        result = refresh(Mailbox(args.db, args.peer))
     elif args.operation == "status":
         now = datetime.now(timezone.utc)
         result = [{**item, "delivery_state": delivery_state(item, now)} for item in messages(args.db)]
