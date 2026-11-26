@@ -134,7 +134,7 @@ def steer(socket, session_id, workspace, notification, timeout):
                 if message.startswith(f"expected active turn id `{turn_id}` but found `"):
                     return "fallback", "Active turn changed before accepting steer"
             return "uncertain", "App Server did not confirm steer acceptance"
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, struct.error):
         if sent:
             return "uncertain", "App Server lost a definitive steer receipt"
         return "unavailable", "App Server preflight failed before steer"

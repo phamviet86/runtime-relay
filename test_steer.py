@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
+import struct
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -177,6 +178,6 @@ class SteerProtocolTest(unittest.TestCase):
         result, requests = self.simulate(active, AssertionError("must not steer"), destination="wrong")
         self.assertEqual(result[0], "unavailable")
         self.assertNotIn("turn/steer", [req["method"] for req in requests])
-        for response in (TimeoutError(), {"result": {"turnId": "other"}},
+        for response in (TimeoutError(), struct.error("truncated frame"), {"result": {"turnId": "other"}},
                          {"error": {"code": -32600, "message": "unknown"}}, {"result": None}):
             self.assertEqual(self.simulate(active, response)[0][0], "uncertain")
