@@ -89,6 +89,14 @@ class Mailbox:
                 )
             """)
 
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS steer_grants (
+                    sender TEXT NOT NULL, destination TEXT NOT NULL, socket_path TEXT NOT NULL,
+                    PRIMARY KEY(sender, destination)
+                )
+            """)
+            if "delivery" not in {row["name"] for row in connection.execute("PRAGMA table_info(messages)")}:
+                connection.execute("ALTER TABLE messages ADD COLUMN delivery TEXT NOT NULL DEFAULT 'queue'")
             if "reply_to" not in {row["name"] for row in connection.execute("PRAGMA table_info(messages)")}:
                 connection.execute("ALTER TABLE messages ADD COLUMN reply_to TEXT")
             if "withdrawn" not in {row["name"] for row in connection.execute("PRAGMA table_info(messages)")}:
@@ -203,6 +211,34 @@ class Mailbox:
                                      (self.peer,)).fetchone()
             return dict(row) if row else {"mode": "manual", "socket_path": None}
 
+    def configure_steer(self, sender, enabled):
+        """Operator-only grant to interrupt one registered Codex queue destination."""
+        with self.transaction() as connection:
+            if not enabled:
+                connection.execute("DELETE FROM steer_grants WHERE sender = ? AND destination = ?",
+                                   (sender, self.peer))
+                return
+            route = self.steer_route(connection, sender, self.peer)
+            if route is None:
+                raise ValueError("Steer requires registered peers and a Codex private queue route")
+            self.verify_socket(route)
+            connection.execute("INSERT OR REPLACE INTO steer_grants VALUES (?, ?, ?)",
+                               (sender, self.peer, route))
+
+    @staticmethod
+    def steer_route(connection, sender, destination, *, require_grant=False):
+        row = connection.execute("""
+            SELECT r.socket_path, g.socket_path AS granted_socket
+            FROM peers s JOIN peers d ON s.workspace = d.workspace
+            JOIN wake_routes r ON r.peer = d.runtime
+            LEFT JOIN steer_grants g ON g.sender = s.runtime AND g.destination = d.runtime
+            WHERE s.runtime = ? AND d.runtime = ? AND s.provisional = 0 AND d.provisional = 0
+              AND s.engine <> d.engine AND d.engine = 'codex' AND r.mode = 'queue'
+        """, (sender, destination)).fetchone()
+        if row and (not require_grant or row["granted_socket"] == row["socket_path"]):
+            return row["socket_path"]
+        return None
+
     def next_channel_notice(self):
         with self.transaction() as connection:
             if not connection.execute("SELECT 1 FROM wake_routes WHERE peer = ? AND mode = 'channel'",
@@ -234,7 +270,9 @@ class Mailbox:
             yield connection
 
     def call(self, name, args):
-        if name not in OPERATIONS or set(args) != set(OPERATIONS[name]):
+        required = set(OPERATIONS.get(name, ()))
+        allowed = required | ({"delivery"} if name == "send" else set())
+        if name not in OPERATIONS or not required <= set(args) <= allowed:
             raise ValueError("Unknown operation or invalid arguments")
         if any(not isinstance(value, str) or not value or len(value) > 16000
                for value in args.values()):
@@ -354,9 +392,14 @@ class Mailbox:
                                      (self.peer, message_id)).fetchone()
 
         if name == "send":
+            delivery = args.get("delivery", "queue")
+            if delivery not in {"queue", "steer"}:
+                raise ValueError("Delivery must be queue or steer")
             target = self.resolve_destination(connection, args["destination"],
                                               row["destination"] if row else None)
             if row is None:
+                if delivery == "steer" and not self.steer_route(connection, self.peer, target, require_grant=True):
+                    raise ValueError("Steer is not authorized for this sender and destination")
                 collision = connection.execute(
                     "SELECT 1 FROM messages WHERE destination = ? AND message_id = ?",
                     (target, message_id),
@@ -364,13 +407,13 @@ class Mailbox:
                 if collision:
                     raise ValueError("Message ID is already used for this destination")
                 connection.execute(
-                    "INSERT INTO messages (sender, message_id, destination, body) VALUES (?, ?, ?, ?)",
-                    (self.peer, message_id, target, args["body"]),
+                    "INSERT INTO messages (sender, message_id, destination, body, delivery) VALUES (?, ?, ?, ?, ?)",
+                    (self.peer, message_id, target, args["body"], delivery),
                 )
                 self.event(connection, self.peer, message_id, "stored", target)
                 return {"message_id": message_id, "state": "pending", "created": True, "destination": target}
-            if (row["destination"], row["body"]) != (target, args["body"]):
-                raise ValueError("Message ID already has a different destination or body")
+            if (row["destination"], row["body"], row["delivery"]) != (target, args["body"], delivery):
+                raise ValueError("Message ID already has a different destination or body or delivery")
 
         if row is None:
             raise ValueError("Message unavailable")
@@ -451,7 +494,7 @@ class Mailbox:
             receipt = "confirmed"
         withdrawable = state == "pending" and receipt in {"not_attempted", "not_delivered"}
         return {"message_id": row["message_id"], "destination": row["destination"], "state": state,
-                "result": row["result"], "delivery": {
+                "result": row["result"], "requested_delivery": row["delivery"], "delivery": {
                     "state": outcome, "receipt": receipt, "withdrawable": withdrawable,
                     "reason": latest["reason"] if latest else None,
                     "detail": latest["detail"] if latest else None,
@@ -466,13 +509,15 @@ def handle(mailbox, request):
         version = params.get("protocolVersion")
         return {"protocolVersion": version if version in versions else "2025-11-25",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "runtime-messaging-gateway", "version": "0.2.1"}}
+                "serverInfo": {"name": "runtime-messaging-gateway", "version": "0.2.3"}}
     if method == "ping":
         return {}
     if method == "tools/list":
         return {"tools": [
             {"name": name, "inputSchema": {"type": "object", "required": fields,
-             "properties": {field: {"type": "string"} for field in fields},
+             "properties": {**{field: {"type": "string"} for field in fields},
+                            **({"delivery": {"type": "string", "enum": ["queue", "steer"],
+                                             "default": "queue"}} if name == "send" else {})},
              "additionalProperties": False}}
             for name, fields in OPERATIONS.items()
         ]}

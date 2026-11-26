@@ -6,7 +6,9 @@ import re
 import subprocess
 import uuid
 from pathlib import Path
+from time import monotonic
 
+from codex_app_server import steer
 from runtimes import get_runtime
 
 ACCEPTED, REJECTED, UNCERTAIN = "accepted", "rejected", "uncertain"
@@ -60,6 +62,20 @@ def _codex_queue(sid, ws, mid, timeout, remote_socket=None):
         return ACCEPTED, "queued (receipt only, not completion)" + (
             "; inspect recipient status" if p.stderr.strip() else "")
     return UNCERTAIN, f"queue rc={p.returncode} without a verified receipt"
+
+
+def steer_or_queue(sid, workspace, mid, timeout, socket):
+    deadline = monotonic() + timeout
+    state, detail = steer(socket, sid, workspace, _prompt(mid), timeout)
+    if state != "fallback":
+        return state, detail
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        return UNAVAILABLE, "Steer declined before delivery and queue budget expired"
+    outcome, queue_detail = _codex_queue(sid, workspace, mid, remaining, socket)
+    if outcome == REJECTED:
+        outcome = UNAVAILABLE
+    return outcome, f"{detail}; queue fallback: {queue_detail}"
 
 
 def _codex_exec(sid, ws, mid, timeout, config):

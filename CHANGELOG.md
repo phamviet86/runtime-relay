@@ -1,5 +1,10 @@
 # Release notes
 
+## v0.2.3
+
+- Add per-message Codex steer for sender/destination pairs enabled by the operator. Use the registered private App Server socket and an active-turn ID precondition.
+- Keep normal queue ordering, Claude Channel delivery, claim ownership and automatic reply notices. Fall back to queue after a definite refusal or in the absence of a suitable turn. Retain uncertain handoffs for reconciliation.
+
 ## v0.2.2
 
 - Isolate claimed and uncertain messages during watcher delivery. Eligible messages for the same destination keep their stored order. The watcher preserves existing claims and skips attempts with uncertain delivery so the recipient or operator can reconcile them.

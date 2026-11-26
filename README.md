@@ -113,6 +113,20 @@ Run one watcher for each workspace database and register a supported wake route 
 
 The first successful reply atomically creates one delivery notice for the original sender when its route is automatic. The sender reads the original result with `status` and acknowledges the notice. Acknowledgements do not create more notices. With a manual sender route, the original reply remains available through `status`. An accepted notification does not prove the recipient read it. Verify the notice claim and acknowledgement before reporting delivery.
 
+### Opt in to Codex steer
+
+Set a managed Codex `queue` route on a private App Server socket. Grant one registered opposite-runtime sender permission to steer that exact Codex destination. The grant is tied to the destination's current socket configuration.
+
+```bash
+python3 -B team.py --db "$relay_db" steer-policy --sender claude --peer codex --steer allow
+```
+
+A sender using Gateway 0.2.3 can request `delivery: "steer"` on an individual `send`. Omit `delivery` for normal handling. Reply notices use normal handling. The Claude Channel route is unchanged.
+
+The watcher attempts eligible steer messages first and keeps the stored order of ordinary messages. It verifies the registered Codex workspace and active turn on the private socket. It passes that turn's ID as `expectedTurnId` and injects the standard message-ID-only wake prompt. A missing suitable turn or definitive pre-delivery rejection can fall back to the same Codex queue using the same message ID. An uncertain receipt requires reconciliation. The watcher leaves the original claim and reply rules in effect.
+
+Revoke the grant with `--steer revoke`. Stop new steer sends and reconcile outstanding steer messages before rolling the watcher back to an older release. Earlier watchers interpret messages through their ordinary routes.
+
 For long-lived installations supervise one `team.py watch` per database. The watcher is bounded by time and attempt count, so configure the supervisor to restart it when it exits. Keep each database private and avoid starting duplicate watchers for the same database.
 
 ## Verification
