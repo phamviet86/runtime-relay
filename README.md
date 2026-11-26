@@ -105,6 +105,8 @@ Refresh on the host and share the existing SQLite mailbox with the Docker MCP se
 
 `delivery.receipt` separates confirmed work from an accepted queue receipt and uncertain delivery. When `delivery.withdrawable` is true, the original sender can call `withdraw` before reassigning with a new message UUID. A failed CLI launch or unavailable App Server socket can be reported as `unavailable`. After an uncertain attempt, reconcile the mailbox and runtime before using operator recovery. The relay records known quota or rate-limit signals without assuming the recipient never started.
 
+The watcher skips claimed, queued, and uncertain messages during automatic delivery. It dispatches eligible messages in stored order within each destination. It leaves existing claims and uncertain attempts in place for the recipient or operator to reconcile. If an attempt becomes uncertain during a pass, dispatch for that destination resumes on the next pass. An active writer is still protected by the session lock and the ownership checks for the selected route.
+
 ### Automatic replies and multiple workspaces
 
 Run one watcher for each workspace database and register a supported wake route for each endpoint that needs proactive delivery. Use a private Codex App Server with the queue route for Codex and a configured development Channel for an interactive Claude Code session. These routes queue a message ID for the target. They preserve active work and do not interrupt an active turn.

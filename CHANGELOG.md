@@ -1,5 +1,11 @@
 # Release notes
 
+## v0.2.2
+
+- Isolate claimed and uncertain messages during watcher delivery. Eligible messages for the same destination keep their stored order. The watcher preserves existing claims and skips attempts with uncertain delivery so the recipient or operator can reconcile them.
+- Recognize Gateway session ownership with Python switches and Docker launch arguments before allowing idle resume.
+- Cover stale claims, active reply acknowledgements, uncertain dispatch, multiple destinations, and idle writer ownership.
+
 ## v0.2.1
 
 - Automatic reply notices: when a recipient completes a message sent by a peer with an automatic wake route (idle or channel), the gateway queues one delivery notice for the original sender in the same transaction as the reply. The sender reads the result with `status` and acknowledges the notice. Acknowledgements do not create further notices, a retried reply does not create a duplicate, and a sender with a manual route receives none. An accepted notice does not prove the recipient read it.

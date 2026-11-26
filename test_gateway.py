@@ -16,7 +16,7 @@ from dispatch import dispatch, recover, session_lock
 from gateway import Mailbox, handle
 from native_adapter import ADAPTERS, _run, notify
 from runtimes import RUNTIMES, Runtime
-from team import delivery_state, doctor, pump
+from team import delivery_state, doctor, messages, pump
 
 
 class GatewayTest(unittest.TestCase):
@@ -271,7 +271,9 @@ class GatewayTest(unittest.TestCase):
     def test_parallel_pump_groups_all_messages_by_peer_in_order(self, mocked):
         peer = Mailbox(self.db, "claude-art")
         peer.register(self.path, str(uuid.uuid4()), "claude")
-        mid2, mid3 = str(uuid.uuid4()), str(uuid.uuid4())
+        mid2, mid3, held_id = (str(uuid.uuid4()) for _ in range(3))
+        self.codex.call("send", {**self.fields, "message_id": held_id})
+        self.claude.call("claim", {"message_id": held_id})
         self.codex.call("send", self.fields)
         self.codex.call("send", {**self.fields, "message_id": mid2})
         self.codex.call("send", {**self.fields, "message_id": mid3, "destination": "claude-art"})
@@ -288,14 +290,74 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(len(pump(self.db, 3, True, 5, workers=2)), 3)
         self.assertEqual([mid for target, mid in order if target == "claude"], [self.mid, mid2])
 
-    @patch("dispatch.notify", return_value=("uncertain", "timeout"))
-    def test_uncertain_work_holds_other_messages_for_that_peer(self, mocked):
-        self.codex.call("send", self.fields)
-        self.codex.call("send", {**self.fields, "message_id": str(uuid.uuid4())})
-        self.assertEqual(len(pump(self.db, 3, True, 5)), 1)
-        self.assertEqual(pump(self.db, 3, True, 5), [])
-        mocked.assert_called_once()
+    @patch.object(Mailbox, "verify_socket")
+    @patch("dispatch.notify", side_effect=[("uncertain", "timeout"), ("accepted", "queued")])
+    def test_uncertain_dispatch_does_not_block_next_pass_or_retry_old_message(self, native, _socket):
+        self.codex.configure_route("queue", self.path / "native.sock")
+        fields = {**self.fields, "destination": "codex"}
+        newer = str(uuid.uuid4())
+        self.claude.call("send", fields)
+        self.claude.call("send", {**fields, "message_id": newer})
 
+        first = pump(self.db, 3, False, 5, auto=True)
+        self.assertEqual([(item["message_id"], item["transport"]) for item in first],
+                         [(self.mid, "uncertain")])
+        second = pump(self.db, 3, False, 5, auto=True)
+        self.assertEqual([(item["message_id"], item["transport"]) for item in second],
+                         [(newer, "accepted")])
+        self.assertEqual(pump(self.db, 3, False, 5, auto=True), [])
+        self.assertEqual([call.args[3] for call in native.call_args_list], [self.mid, newer])
+        status = self.claude.call("status", {"message_id": self.mid})
+        self.assertEqual(status["state"], "pending")
+        self.assertEqual(status["delivery"]["state"], "uncertain")
+
+    def test_stale_claim_keeps_its_token_while_new_messages_dispatch_in_order(self):
+        self.claude.configure_route("channel")
+        self.codex.call("send", self.fields)
+        claim = self.claude.call("claim", {"message_id": self.mid})
+        with self.codex.transaction() as connection:
+            connection.execute("UPDATE events SET created_at = ? WHERE sender = ? "
+                               "AND message_id = ? AND event = 'claimed'",
+                               ("2000-01-01 00:00:00", "codex", self.mid))
+        snapshot = messages(self.db)
+        self.assertEqual(delivery_state(snapshot[0], datetime.now(timezone.utc)), "stale_claimed")
+
+        newer = [str(uuid.uuid4()) for _ in range(2)]
+        for mid in newer:
+            self.codex.call("send", {**self.fields, "message_id": mid})
+        results = pump(self.db, 3, False, 5, auto=True)
+        self.assertEqual([item["message_id"] for item in results], newer)
+        self.assertEqual([self.claude.next_channel_notice() for _ in newer], newer)
+        self.assertIsNone(self.claude.next_channel_notice())
+        with self.assertRaisesRegex(ValueError, "already claimed"):
+            self.claude.call("claim", {"message_id": self.mid})
+        self.claude.call("reply", {"message_id": self.mid, "claim_token": claim["claim_token"],
+                                  "result": "original owner finished"})
+        self.assertEqual(pump(self.db, 3, False, 5, auto=True), [])
+
+    @patch.object(Mailbox, "verify_socket")
+    @patch("dispatch.notify", return_value=("accepted", "queued"))
+    def test_claimed_reply_notice_does_not_block_new_work_or_lose_ack(self, native, _socket):
+        self.codex.configure_route("queue", self.path / "native.sock")
+        self.codex.call("send", self.fields)
+        claim = self.claude.call("claim", {"message_id": self.mid})
+        self.claude.call("reply", {"message_id": self.mid, "claim_token": claim["claim_token"],
+                                  "result": "original work finished"})
+        notice_id = self.codex.call("inbox", {})["messages"][0]["message_id"]
+        self.assertEqual(pump(self.db, 3, False, 5, auto=True)[0]["message_id"], notice_id)
+        notice = self.codex.call("claim", {"message_id": notice_id})
+        notice_status = self.claude.call("status", {"message_id": notice_id})
+        self.assertEqual(delivery_state(notice_status, datetime.now(timezone.utc)), "claimed")
+
+        newer = str(uuid.uuid4())
+        self.claude.call("send", {**self.fields, "destination": "codex", "message_id": newer})
+        self.assertEqual([item["message_id"] for item in pump(self.db, 3, False, 5, auto=True)], [newer])
+        self.codex.call("reply", {"message_id": notice_id, "claim_token": notice["claim_token"],
+                                 "result": "seen"})
+        self.assertEqual(self.claude.call("status", {"message_id": notice_id})["state"], "completed")
+        self.assertEqual(self.claude.call("inbox", {})["messages"], [])
+        self.assertEqual(pump(self.db, 3, False, 5, auto=True), [])
+        self.assertEqual([call.args[3] for call in native.call_args_list], [notice_id, newer])
 
     @patch("dispatch.notify")
     def test_auto_channel_is_durable_and_not_headless(self, native):
@@ -315,6 +377,54 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(pump(self.db, 1, False, 1, auto=True), [])
         self.assertEqual(self.claude.call("inbox", {})["messages"][0]["message_id"], self.mid)
         native.assert_not_called()
+
+    @patch("dispatch.notify")
+    def test_idle_guards_python_and_docker_gateway_owners(self, native):
+        self.claude.configure_route("idle")
+        self.codex.call("send", self.fields)
+        process = self.path / "12345"
+        process.mkdir()
+        for launcher in (
+            (b"python3", b"-B", b"/app/gateway.py"),
+            (b"docker", b"run", b"--rm", b"runtime-relay:0.2.1", b"/app/gateway.py"),
+        ):
+            with self.subTest(launcher=launcher):
+                args = (*launcher, b"--session", self.sid.encode())
+                (process / "cmdline").write_bytes(b"\0".join(args) + b"\0")
+                with patch("dispatch.Path.iterdir", return_value=iter((process,))):
+                    outputs = pump(self.db, 1, False, 5, auto=True)
+                self.assertEqual([item["transport"] for item in outputs], ["busy"])
+        native.assert_not_called()
+
+    @patch("dispatch.notify")
+    def test_auto_idle_waits_for_visible_or_locked_owner_then_delivers(self, native):
+        self.claude.configure_route("idle")
+        self.codex.call("send", self.fields)
+        newer = str(uuid.uuid4())
+        self.codex.call("send", {**self.fields, "message_id": newer})
+
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": self.sid}):
+            visible = pump(self.db, 3, False, 5, auto=True)
+        with session_lock(self.db, self.sid) as acquired:
+            self.assertTrue(acquired)
+            locked = pump(self.db, 3, False, 5, auto=True)
+        for outputs in (visible, locked):
+            self.assertEqual([(item["message_id"], item["transport"]) for item in outputs],
+                             [(self.mid, "busy")])
+        native.assert_not_called()
+
+        def notify_and_complete(_engine, _sid, _workspace, message_id, _mode, *_args, **_options):
+            claim = self.claude.call("claim", {"message_id": message_id})
+            self.claude.call("reply", {"message_id": message_id, "claim_token": claim["claim_token"],
+                                      "result": "finished"})
+            return "accepted", "turn completed"
+
+        native.side_effect = notify_and_complete
+        delivered = pump(self.db, 3, False, 5, auto=True)
+        self.assertEqual([(item["message_id"], item["transport"]) for item in delivered],
+                         [(self.mid, "accepted"), (newer, "accepted")])
+        self.assertEqual([call.args[3] for call in native.call_args_list], [self.mid, newer])
+        self.assertEqual(pump(self.db, 3, False, 5, auto=True), [])
 
     @patch("dispatch.notify")
     def test_auto_explicit_headless_never_retries_uncertain(self, native):

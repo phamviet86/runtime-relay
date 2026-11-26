@@ -86,12 +86,11 @@ def pump_snapshot(database, limit, idle_verified, timeout, budget, workers, auto
     deadline = monotonic() + budget
     now = datetime.now(timezone.utc)
     selected = 0
-    snapshot = messages(database)
-    held = {item["destination"] for item in snapshot if delivery_state(item, now) in
-            {"uncertain", "claimed", "stale_claimed"}}
-    for item in snapshot:
+    for item in messages(database):
         state = delivery_state(item, now)
-        if item["destination"] in held or state not in {"pending", "rejected", "busy"}:
+        # A claim or uncertain delivery belongs to one message. Leave it for
+        # the recipient or operator while dispatching eligible siblings in order.
+        if state not in {"pending", "rejected", "busy"}:
             continue
         failures = sum(event["event"] == "dispatch_rejected" for event in item["events"])
         if failures >= 3 and state == "rejected":

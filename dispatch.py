@@ -107,10 +107,15 @@ def session_visible(session_id):
             args = (proc / "cmdline").read_bytes().split(b"\0")
         except OSError:
             continue
-        if needle in args and args and (
-            Path(os.fsdecode(args[0])).name in {*(spec.executable for spec in RUNTIMES.values()), "gateway.py"} or
-            any(arg.endswith(b"/gateway.py") for arg in args[:2])
-        ):
+        if needle not in args or not args[0]:
+            continue
+        command = Path(os.fsdecode(args[0])).name
+        if command in {*(spec.executable for spec in RUNTIMES.values()), "gateway.py"}:
+            return True
+        # Python switches and Docker launch arguments can precede the script.
+        # Match the gateway's explicit session binding in those command lines.
+        if (any(os.path.basename(arg) == b"gateway.py" for arg in args[1:]) and
+                (b"--session", needle) in zip(args, args[1:])):
             return True
     return False
 
