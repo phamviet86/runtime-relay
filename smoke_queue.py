@@ -1,77 +1,18 @@
 """Opt-in live test of Codex queue on a disposable, busy App Server thread."""
-from base64 import b64encode
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import signal
-from socket import AF_UNIX, SOCK_STREAM, socket as connect_socket
-import struct
 import subprocess
 import tempfile
 from time import monotonic, sleep
 import uuid
 
+from codex_app_server import client
 from dispatch import codex_config
 from gateway import Mailbox
 from smoke_native import codex_command, run
 from team import pump
-
-
-@contextmanager
-def client(path):
-    # The Codex Unix listener uses HTTP Upgrade and WebSocket frames.
-    with connect_socket(AF_UNIX, SOCK_STREAM) as connection:
-        connection.settimeout(85)
-        connection.connect(str(path))
-        key = b64encode(os.urandom(16)).decode()
-        connection.sendall(
-            (f"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
-             f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-             "Sec-WebSocket-Version: 13\r\n\r\n").encode()
-        )
-        with connection.makefile("rb") as reader:
-            response = reader.readline()
-            if b" 101 " not in response:
-                raise RuntimeError(f"App Server upgrade rejected: {response!r}")
-            while True:
-                line = reader.readline()
-                if not line:
-                    raise RuntimeError("App Server closed during the HTTP upgrade")
-                if line == b"\r\n":
-                    break
-
-            def frame(opcode, payload):
-                size = len(payload)
-                header = bytes([0x80 | opcode, 0x80 | (size if size < 126 else 126)])
-                if size >= 126:
-                    header += struct.pack("!H", size)
-                key = os.urandom(4)
-                connection.sendall(header + key + bytes(value ^ key[i % 4]
-                                                        for i, value in enumerate(payload)))
-
-            def send(value):
-                frame(1, json.dumps(value).encode())
-
-            def wait(predicate):
-                while True:
-                    header = reader.read(2)
-                    if len(header) != 2 or header[0] & 0x0f == 8:
-                        raise RuntimeError("App Server closed its WebSocket")
-                    length = header[1] & 0x7f
-                    if length == 126:
-                        length = struct.unpack("!H", reader.read(2))[0]
-                    elif length == 127:
-                        length = struct.unpack("!Q", reader.read(8))[0]
-                    value = reader.read(length)
-                    opcode = header[0] & 0x0f
-                    if opcode == 9:
-                        frame(10, value)
-                    if opcode == 1:
-                        event = json.loads(value)
-                        if predicate(event):
-                            return event
-            yield send, wait
 
 
 def main():

@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 from gateway import Mailbox
-from native_adapter import notify
+from native_adapter import notify, steer_or_queue
 from runtimes import RUNTIMES, get_runtime
 
 
@@ -171,6 +171,12 @@ def dispatch_locked(mailbox, target, session_id, workspace, message_id, mode,
             raise ValueError("Message is already bound to a different session")
         if previous and previous["outcome"] not in {"rejected", "unavailable"}:
             return previous["outcome"], previous["detail"]
+        wants_steer = message["requested_delivery"] == "steer"
+        if wants_steer and (mode != "queue" or not remote_socket or remote_socket != mailbox.steer_route(
+                connection, mailbox.peer, target, require_grant=True)):
+            record_change(mailbox, connection, *key, "dispatch_unavailable",
+                          "Steer requires its authorized private queue route", "steer_route_unavailable")
+            return "unavailable", "Steer requires its authorized private queue route"
         if remote_socket:
             try:
                 destination.verify_socket(remote_socket)
@@ -183,7 +189,7 @@ def dispatch_locked(mailbox, target, session_id, workspace, message_id, mode,
             (*key, session_id, "Dispatch in progress or interrupted before recording outcome"),
         )
 
-        mailbox.event(connection, *key, "dispatch_started", mode)
+        mailbox.event(connection, *key, "dispatch_started", "steer" if wants_steer else mode)
 
         if mode == "channel":
             connection.execute("INSERT INTO channel_notices (sender, message_id, destination) "
@@ -197,7 +203,10 @@ def dispatch_locked(mailbox, target, session_id, workspace, message_id, mode,
 
     if remote_socket:
         config["remote_socket"] = remote_socket
-    outcome, detail = notify(engine, session_id, workspace, message_id, mode, timeout, **config)
+    if wants_steer:
+        outcome, detail = steer_or_queue(session_id, workspace, message_id, timeout, remote_socket)
+    else:
+        outcome, detail = notify(engine, session_id, workspace, message_id, mode, timeout, **config)
 
     with mailbox.transaction() as connection:
         state = mailbox.apply(connection, "status", {"message_id": message_id})["state"]

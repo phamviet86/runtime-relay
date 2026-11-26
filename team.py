@@ -86,7 +86,8 @@ def pump_snapshot(database, limit, idle_verified, timeout, budget, workers, auto
     deadline = monotonic() + budget
     now = datetime.now(timezone.utc)
     selected = 0
-    for item in messages(database):
+    snapshot = messages(database)
+    for item in sorted(snapshot, key=lambda item: item["requested_delivery"] != "steer"):
         state = delivery_state(item, now)
         # A claim or uncertain delivery belongs to one message. Leave it for
         # the recipient or operator while dispatching eligible siblings in order.
@@ -147,7 +148,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True, type=Path)
-    parser.add_argument("operation", choices=("status", "doctor", "discover", "pump", "send", "watch", "route", "channel-config", "mcp-config"))
+    parser.add_argument("operation", choices=("status", "doctor", "discover", "pump", "send", "watch", "route", "channel-config", "mcp-config", "steer-policy"))
     parser.add_argument("--idle-verified", action="store_true",
                         help="Confirm no external writer owns any target selected for a headless turn")
     parser.add_argument("--peer")
@@ -162,9 +163,17 @@ def main():
     parser.add_argument("--limit", type=int, default=8)
     parser.add_argument("--timeout", type=int, default=75)
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--steer", choices=("allow", "revoke"))
+    parser.add_argument("--delivery", choices=("queue", "steer"), default="queue")
     args = parser.parse_args()
     if min(args.limit, args.timeout, args.seconds, args.max_attempts) < 1:
         parser.error("limit and timeout must be positive")
+    if args.operation == "steer-policy":
+        if not all((args.peer, args.sender, args.steer)):
+            parser.error("steer-policy requires --peer, --sender, and --steer")
+        Mailbox(args.db, args.peer).configure_steer(args.sender, args.steer == "allow")
+        print(json.dumps({"sender": args.sender, "destination": args.peer, "steer": args.steer}))
+        return
     if args.operation == "watch":
         watch(args.db, args.seconds, args.limit, args.workers, args.timeout, args.max_attempts)
         return
@@ -200,6 +209,7 @@ def main():
             parser.error("send requires --sender, --to, --message-id, and --body")
         result = Mailbox(args.db, args.sender).call("send", {
             "destination": args.to, "message_id": args.message_id, "body": args.body,
+            "delivery": args.delivery,
         })
     else:
         result = pump(args.db, args.limit, args.idle_verified, args.timeout, workers=args.workers)
