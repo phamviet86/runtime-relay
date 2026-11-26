@@ -379,6 +379,24 @@ class GatewayTest(unittest.TestCase):
         native.assert_not_called()
 
     @patch("dispatch.notify")
+    def test_idle_guards_python_and_docker_gateway_owners(self, native):
+        self.claude.configure_route("idle")
+        self.codex.call("send", self.fields)
+        process = self.path / "12345"
+        process.mkdir()
+        for launcher in (
+            (b"python3", b"-B", b"/app/gateway.py"),
+            (b"docker", b"run", b"--rm", b"runtime-relay:0.2.1", b"/app/gateway.py"),
+        ):
+            with self.subTest(launcher=launcher):
+                args = (*launcher, b"--session", self.sid.encode())
+                (process / "cmdline").write_bytes(b"\0".join(args) + b"\0")
+                with patch("dispatch.Path.iterdir", return_value=iter((process,))):
+                    outputs = pump(self.db, 1, False, 5, auto=True)
+                self.assertEqual([item["transport"] for item in outputs], ["busy"])
+        native.assert_not_called()
+
+    @patch("dispatch.notify")
     def test_auto_idle_waits_for_visible_or_locked_owner_then_delivers(self, native):
         self.claude.configure_route("idle")
         self.codex.call("send", self.fields)

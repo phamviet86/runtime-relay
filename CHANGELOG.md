@@ -3,6 +3,7 @@
 ## v0.2.2
 
 - Isolate claimed and uncertain messages during watcher delivery. Eligible messages for the same destination keep their stored order. The watcher preserves existing claims and skips attempts with uncertain delivery so the recipient or operator can reconcile them.
+- Recognize Gateway session ownership with Python switches and Docker launch arguments before allowing idle resume.
 - Cover stale claims, active reply acknowledgements, uncertain dispatch, multiple destinations, and idle writer ownership.
 
 ## v0.2.1
